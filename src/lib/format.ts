@@ -48,12 +48,12 @@ export function formatDate(d: Date | number | string | null | undefined): string
   return dateFmt.format(date);
 }
 
-export function formatDateTime(d: Date | number | null | undefined): string {
+export function formatDateTime(d: Date | number | string | null | undefined): string {
   if (d == null) return "—";
   return dateTimeFmt.format(new Date(d));
 }
 
-export function timeAgo(d: Date | number | null | undefined, now = Date.now()): string {
+export function timeAgo(d: Date | number | string | null | undefined, now = Date.now()): string {
   if (d == null) return "never";
   const diff = Math.max(0, now - new Date(d).getTime());
   const min = Math.floor(diff / 60000);

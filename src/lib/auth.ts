@@ -1,6 +1,8 @@
 import "server-only";
 import { cache } from "react";
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
+import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./supabase/env";
 import { createAuthClient, db } from "./supabase/server";
 import { toMember, type Member } from "./types";
 
@@ -32,6 +34,8 @@ export async function ensureAuthUser(email: string) {
 
 /** The signed-in, active team member for this request, or null. Cached per request. */
 export const getCurrentMember = cache(async (): Promise<Member | null> => {
+  await connection(); // always per-request, never prerendered at build time
+  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) return null; // not configured yet → pages show setup help
   const supabase = await createAuthClient();
   const { data } = await supabase.auth.getClaims();
   const email = typeof data?.claims?.email === "string" ? data.claims.email : "";

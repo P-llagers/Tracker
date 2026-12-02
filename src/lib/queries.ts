@@ -1,4 +1,5 @@
 import "server-only";
+import { connection } from "next/server";
 import { computeFinance } from "./finance";
 import { db, must } from "./supabase/server";
 import { ATTACHMENTS_BUCKET } from "./supabase/env";
@@ -15,6 +16,7 @@ export async function getItems() {
 }
 
 export async function getItem(id: number) {
+  await connection();
   const row = must(await db().from("items").select("*").eq("id", id).maybeSingle(), "loading item");
   return row ? toItem(row) : null;
 }
@@ -79,6 +81,7 @@ export function memberNameMap(members: Member[]): Map<number, string> {
 }
 
 export async function hasAnyMember(): Promise<boolean> {
+  await connection();
   const { count, error } = await db().from("members").select("id", { count: "exact", head: true });
   if (error) throw new Error(`Database error while checking setup: ${error.message}`);
   return (count ?? 0) > 0;

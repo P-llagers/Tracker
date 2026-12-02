@@ -1,5 +1,6 @@
 import "server-only";
 import { cache } from "react";
+import { connection } from "next/server";
 import { db, must } from "./supabase/server";
 
 export type TeamSettings = {
@@ -19,6 +20,7 @@ const DEFAULTS: TeamSettings = {
 };
 
 export const getSettings = cache(async (): Promise<TeamSettings> => {
+  await connection();
   const rows = must(await db().from("settings").select("key, value"), "loading settings") as {
     key: string;
     value: string;
