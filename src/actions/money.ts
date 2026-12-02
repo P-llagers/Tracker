@@ -1,10 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { canEdit, isAdmin, requireMember, VIEWER_ERROR } from "@/lib/auth";
+import { accessFor, isAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { formatDate, formatPeso, parsePeso } from "@/lib/format";
-import { notifyMemberNow, notifyTeam } from "@/lib/notify";
+import { notifyPersonNow, notifyTeam } from "@/lib/notify";
+import { projectPath } from "@/lib/paths";
 import { getMembers, getOverview } from "@/lib/queries";
 import { db, must } from "@/lib/supabase/server";
 import { toContribution } from "@/lib/types";
@@ -12,10 +13,11 @@ import { toContribution } from "@/lib/types";
 export type MoneyState = { error?: string; message?: string; ok?: number };
 
 export async function addContribution(_prev: MoneyState, fd: FormData): Promise<MoneyState> {
-  const me = await requireMember();
-  if (!canEdit(me)) return { error: VIEWER_ERROR };
+  const a = await accessFor(fd.get("projectId"), "edit");
+  if ("error" in a) return a;
+  const { project, me } = a;
 
-  const members = await getMembers();
+  const members = await getMembers(project.id);
   const member = members.find((m) => m.id === Number(fd.get("memberId")));
   if (!member) return { error: "Choose who the money is from." };
 
@@ -28,14 +30,17 @@ export async function addContribution(_prev: MoneyState, fd: FormData): Promise<
   const note = String(fd.get("note") ?? "").trim().slice(0, 300);
 
   must(
-    await db().from("contributions").insert({ member_id: member.id, amount, kind, date, note, recorded_by: me.id }),
+    await db()
+      .from("contributions")
+      .insert({ project_id: project.id, member_id: member.id, amount, kind, date, note, recorded_by: me.id }),
     "recording the contribution",
   );
 
-  const verb = kind === "refund" ? `recorded a ${formatPeso(amount)} refund to ${member.name}` : `recorded ${formatPeso(amount)} from ${member.name}`;
-  await logActivity({ actorId: me.id, kind: `money.${kind}`, message: `${verb}${note ? ` — “${note}”` : ""}` });
+  const verb =
+    kind === "refund" ? `recorded a ${formatPeso(amount)} refund to ${member.name}` : `recorded ${formatPeso(amount)} from ${member.name}`;
+  await logActivity({ projectId: project.id, actorId: me.id, kind: `money.${kind}`, message: `${verb}${note ? ` — “${note}”` : ""}` });
 
-  notifyTeam("finance", me, {
+  notifyTeam(project, "finance", me, {
     subject: kind === "refund" ? `Refund to ${member.name}: ${formatPeso(amount)}` : `${member.name} contributed ${formatPeso(amount)}`,
     heading: kind === "refund" ? `${formatPeso(amount)} refunded to ${member.name}` : `${member.name} put in ${formatPeso(amount)}`,
     rows: [
@@ -43,7 +48,7 @@ export async function addContribution(_prev: MoneyState, fd: FormData): Promise<
       ["Recorded by", me.name],
       ...(note ? [["Note", note] as [string, string]] : []),
     ],
-    cta: { label: "See balances", path: "/money" },
+    cta: { label: "See balances", path: projectPath(project.id, "/money") },
   });
 
   revalidatePath("/", "layout");
@@ -51,18 +56,21 @@ export async function addContribution(_prev: MoneyState, fd: FormData): Promise<
 }
 
 export async function deleteContribution(fd: FormData) {
-  const me = await requireMember();
-  const id = Number(fd.get("id"));
-  const row = must(await db().from("contributions").select("*").eq("id", id).maybeSingle(), "loading contribution");
+  const a = await accessFor(fd.get("projectId"), "edit");
+  if ("error" in a) throw new Error(a.error);
+  const row = must(
+    await db().from("contributions").select("*").eq("project_id", a.project.id).eq("id", Number(fd.get("id"))).maybeSingle(),
+    "loading contribution",
+  );
   if (!row) return;
   const c = toContribution(row);
-  if (!isAdmin(me) && c.recordedBy !== me.id) throw new Error("Only admins or the person who recorded it can delete this.");
+  if (!isAdmin(a.me) && c.recordedBy !== a.me.id) throw new Error("Only admins or the person who recorded it can delete this.");
 
-  must(await db().from("contributions").delete().eq("id", id), "deleting the contribution");
-  const members = await getMembers();
-  const who = members.find((m) => m.id === c.memberId)?.name ?? "someone";
+  must(await db().from("contributions").delete().eq("id", c.id), "deleting the contribution");
+  const who = (await getMembers(a.project.id)).find((m) => m.id === c.memberId)?.name ?? "someone";
   await logActivity({
-    actorId: me.id,
+    projectId: a.project.id,
+    actorId: a.me.id,
     kind: "money.deleted",
     message: `deleted a ${formatPeso(c.amount)} ${c.kind} entry for ${who} (${formatDate(c.date)})`,
   });
@@ -71,31 +79,36 @@ export async function deleteContribution(fd: FormData) {
 
 /** Emails a member how much they still owe toward their share. */
 export async function sendReminder(_prev: MoneyState, fd: FormData): Promise<MoneyState> {
-  const me = await requireMember();
-  if (!canEdit(me)) return { error: VIEWER_ERROR };
+  const a = await accessFor(fd.get("projectId"), "edit");
+  if ("error" in a) return a;
 
-  const { finance } = await getOverview();
+  const { finance } = await getOverview(a.project.id);
   const entry = finance.balances.find((b) => b.member.id === Number(fd.get("memberId")));
   if (!entry) return { error: "Member not found." };
   if (entry.balance >= 0) return { message: `${entry.member.name} doesn't owe anything right now.` };
-  if (!entry.member.active) return { error: `${entry.member.name}'s account is deactivated.` };
+  if (!entry.member.active) return { error: `${entry.member.name} is no longer in the project.` };
 
   const owed = -entry.balance;
-  const res = await notifyMemberNow(entry.member, {
-    subject: `Friendly reminder: ${formatPeso(owed)} for thesis expenses`,
+  const res = await notifyPersonNow(entry.member, a.project, {
+    subject: `Friendly reminder: ${formatPeso(owed)} for project expenses`,
     heading: `You have ${formatPeso(owed)} left to contribute`,
-    body: [`${me.name} sent you a reminder about your share of the thesis expenses.`],
+    body: [`${a.me.name} sent you a reminder about your share of ${a.project.name}'s expenses.`],
     rows: [
       ["Total spent so far", formatPeso(finance.spent)],
       ["Your share", formatPeso(entry.share)],
       ["You've put in", formatPeso(entry.contributed)],
       ["Remaining", formatPeso(owed)],
     ],
-    cta: { label: "See the breakdown", path: "/money" },
+    cta: { label: "See the breakdown", path: projectPath(a.project.id, "/money") },
   });
   if (!res.ok) return { error: `Email failed: ${res.error}` };
 
-  await logActivity({ actorId: me.id, kind: "money.reminder", message: `sent a payment reminder to ${entry.member.name} (${formatPeso(owed)})` });
-  revalidatePath("/money");
+  await logActivity({
+    projectId: a.project.id,
+    actorId: a.me.id,
+    kind: "money.reminder",
+    message: `sent a payment reminder to ${entry.member.name} (${formatPeso(owed)})`,
+  });
+  revalidatePath(projectPath(a.project.id, "/money"));
   return { message: `Reminder sent to ${entry.member.name}.` };
 }

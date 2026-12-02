@@ -63,7 +63,7 @@ function esc(s: string): string {
 }
 
 export type EmailContent = {
-  /** Shown above the heading, e.g. "AGOS Thesis Tracker" */
+  /** Shown above the heading, e.g. "AGOS · Thesis Tracker" */
   brand: string;
   greeting?: string;
   heading: string;
@@ -100,7 +100,7 @@ ${rowsHtml}
 ${c.cta ? `<p style="margin:20px 0 4px"><a href="${esc(appUrl(c.cta.path))}" style="display:inline-block;background:#1d3b5e;color:#ffffff;text-decoration:none;padding:11px 18px;border-radius:8px;font-weight:600;font-size:14px">${esc(c.cta.label)}</a></p>` : ""}
 </td></tr>
 <tr><td style="padding:14px 24px;border-top:1px solid #edf0f4;color:#8a98aa;font-size:12px;line-height:1.5">${esc(
-    c.footer ?? "You get this because you're on the team. Change which emails you receive in Settings.",
+    c.footer ?? "You get this because you're a member of this project. Change which emails you get in the project's Settings.",
   )}</td></tr>
 </table></td></tr></table></body></html>`;
 
@@ -114,7 +114,7 @@ ${c.cta ? `<p style="margin:20px 0 4px"><a href="${esc(appUrl(c.cta.path))}" sty
     c.cta ? `\n${c.cta.label}: ${appUrl(c.cta.path)}` : "",
     "",
     "—",
-    c.footer ?? "You get this because you're on the team. Change which emails you receive in Settings.",
+    c.footer ?? "You get this because you're a member of this project. Change which emails you get in the project's Settings.",
   ]
     .filter((l) => l !== undefined)
     .join("\n");

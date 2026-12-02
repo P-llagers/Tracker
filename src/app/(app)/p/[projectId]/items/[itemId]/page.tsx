@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { deleteItem } from "@/actions/items";
-import { canEdit, getCurrentMember, requireMember } from "@/lib/auth";
+import { canEdit, requireProject } from "@/lib/auth";
 import { DEFAULT_CATEGORIES } from "@/lib/constants";
 import { formatDateTime } from "@/lib/format";
+import { projectPath } from "@/lib/paths";
 import { getActivity, getAttachments, getItem, getItems, getMembers, memberNameMap } from "@/lib/queries";
 import { ActivityFeed } from "@/components/activity-feed";
 import { SubmitButton } from "@/components/form-bits";
@@ -12,29 +13,27 @@ import { Card, Notice, StatusBadge, TestBadge } from "@/components/ui";
 import { ItemForm } from "../item-form";
 import { Attachments } from "./attachments";
 
-export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
-  if (!(await getCurrentMember())) return { title: "Component" };
-  const item = await getItem(Number((await params).id));
+type Params = Promise<{ projectId: string; itemId: string }>;
+
+export async function generateMetadata({ params }: { params: Params }) {
+  const { projectId, itemId } = await params;
+  const { project } = await requireProject(projectId);
+  const item = await getItem(project.id, Number(itemId));
   return { title: item?.name ?? "Component" };
 }
 
-export default async function ItemPage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ id: string }>;
-  searchParams: Promise<{ saved?: string }>;
-}) {
-  const me = await requireMember();
-  const id = Number((await params).id);
+export default async function ItemPage({ params, searchParams }: { params: Params; searchParams: Promise<{ saved?: string }> }) {
+  const { projectId, itemId } = await params;
+  const { project, me } = await requireProject(projectId);
+  const id = Number(itemId);
   if (!Number.isInteger(id)) notFound();
 
   const [item, items, members, history, files, sp] = await Promise.all([
-    getItem(id),
-    getItems(),
-    getMembers(),
-    getActivity({ itemId: id, limit: 100 }),
-    getAttachments(id),
+    getItem(project.id, id),
+    getItems(project.id),
+    getMembers(project.id),
+    getActivity(project.id, { itemId: id, limit: 100 }),
+    getAttachments(project.id, id),
     searchParams,
   ]);
   if (!item) notFound();
@@ -44,22 +43,20 @@ export default async function ItemPage({
 
   return (
     <div className="mx-auto max-w-5xl">
-      <Link href="/items" className="mb-3 inline-flex items-center gap-1 text-sm font-semibold text-muted hover:text-text">
+      <Link href={projectPath(project.id, "/items")} className="mb-3 inline-flex items-center gap-1 text-sm font-semibold text-muted hover:text-text">
         <IconArrowLeft size={16} /> Components
       </Link>
 
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight">{item.name}</h1>
-          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-muted">
-            <StatusBadge status={item.status} />
-            <TestBadge status={item.testStatus} />
-            {item.link ? (
-              <a href={item.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-primary hover:underline">
-                Open product page <IconExternal size={13} />
-              </a>
-            ) : null}
-          </div>
+      <div className="mb-5 min-w-0">
+        <h1 className="text-2xl font-bold tracking-tight">{item.name}</h1>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-muted">
+          <StatusBadge status={item.status} />
+          <TestBadge status={item.testStatus} />
+          {item.link ? (
+            <a href={item.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-primary hover:underline">
+              Open product page <IconExternal size={13} />
+            </a>
+          ) : null}
         </div>
       </div>
 
@@ -76,6 +73,7 @@ export default async function ItemPage({
       <div className="grid gap-5 lg:grid-cols-[1fr_20rem]">
         <ItemForm
           key={item.updatedAt}
+          projectId={project.id}
           item={item}
           members={members}
           categories={[...new Set([...items.map((i) => i.category).filter(Boolean), ...DEFAULT_CATEGORIES])].sort()}
@@ -84,7 +82,7 @@ export default async function ItemPage({
         />
 
         <aside className="space-y-5">
-          <Attachments itemId={item.id} files={files} editable={editable} names={Object.fromEntries(names)} />
+          <Attachments projectId={project.id} itemId={item.id} files={files} editable={editable} names={Object.fromEntries(names)} />
 
           <Card title="Details">
             <dl className="space-y-2 p-4 text-sm">
@@ -102,11 +100,12 @@ export default async function ItemPage({
           </Card>
 
           <Card title="History">
-            <ActivityFeed entries={history} names={names} linkItems={false} empty="No changes recorded yet." />
+            <ActivityFeed entries={history} names={names} projectId={project.id} linkItems={false} empty="No changes recorded yet." />
           </Card>
 
           {editable ? (
             <form action={deleteItem}>
+              <input type="hidden" name="projectId" value={project.id} />
               <input type="hidden" name="id" value={item.id} />
               <SubmitButton
                 className="btn btn-danger w-full"

@@ -9,12 +9,14 @@ import type { Item } from "@/lib/types";
 import { FormMessage, SubmitButton } from "@/components/form-bits";
 
 export function ItemForm({
+  projectId,
   item,
   members,
   categories,
   suppliers,
   editable,
 }: {
+  projectId: number;
   item?: Item;
   members: { id: number; name: string; active: boolean }[];
   categories: string[];
@@ -30,6 +32,7 @@ export function ItemForm({
 
   return (
     <form action={action} className="space-y-5">
+      <input type="hidden" name="projectId" value={projectId} />
       {item ? <input type="hidden" name="id" value={item.id} /> : null}
       <fieldset disabled={!editable} className="space-y-5">
         <section className="card space-y-4 p-4 sm:p-5">
@@ -181,7 +184,7 @@ export function ItemForm({
       {editable ? (
         <div className="flex gap-2">
           <SubmitButton className="btn btn-primary flex-1 sm:flex-none">{item ? "Save changes" : "Add component"}</SubmitButton>
-          <Link href={item ? `/items/${item.id}` : "/items"} className="btn btn-secondary">
+          <Link href={item ? `/p/${projectId}/items/${item.id}` : `/p/${projectId}/items`} className="btn btn-secondary">
             Cancel
           </Link>
         </div>

@@ -1,4 +1,4 @@
-import { requireMember } from "@/lib/auth";
+import { requireProject } from "@/lib/auth";
 import { TIME_ZONE } from "@/lib/format";
 import { getActivity, getMembers, memberNameMap } from "@/lib/queries";
 import type { Activity } from "@/lib/types";
@@ -9,9 +9,9 @@ export const metadata = { title: "Activity" };
 
 const dayFmt = new Intl.DateTimeFormat("en-PH", { timeZone: TIME_ZONE, weekday: "long", month: "long", day: "numeric", year: "numeric" });
 
-export default async function ActivityPage() {
-  await requireMember();
-  const [entries, members] = await Promise.all([getActivity({ limit: 300 }), getMembers()]);
+export default async function ActivityPage({ params }: { params: Promise<{ projectId: string }> }) {
+  const { project } = await requireProject((await params).projectId);
+  const [entries, members] = await Promise.all([getActivity(project.id, { limit: 300 }), getMembers(project.id)]);
   const names = memberNameMap(members);
 
   const days: { label: string; entries: Activity[] }[] = [];
@@ -24,12 +24,12 @@ export default async function ActivityPage() {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <PageHeader title="Activity" subtitle="Every change anyone made, newest first (last 300)." />
+      <PageHeader title="Activity" subtitle="Every change anyone made in this project, newest first (last 300)." />
       {days.length ? (
         <div className="space-y-5">
           {days.map((d) => (
             <Card key={d.label} title={d.label}>
-              <ActivityFeed entries={d.entries} names={names} />
+              <ActivityFeed entries={d.entries} names={names} projectId={project.id} />
             </Card>
           ))}
         </div>

@@ -2,16 +2,17 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { canEdit, requireMember, VIEWER_ERROR } from "@/lib/auth";
+import { accessFor } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { isOrderStatus, isTestStatus, orderStatus, RECEIVED_STATUSES, testStatus } from "@/lib/constants";
 import { itemCost } from "@/lib/finance";
 import { formatPeso, parsePeso } from "@/lib/format";
-import { notifyMember, notifyTeam } from "@/lib/notify";
+import { notifyPerson, notifyTeam } from "@/lib/notify";
+import { itemPath, projectPath } from "@/lib/paths";
 import { getItem, getMembers } from "@/lib/queries";
 import { ATTACHMENTS_BUCKET } from "@/lib/supabase/env";
 import { db, must } from "@/lib/supabase/server";
-import { itemToRow, toItem, type Item, type Member } from "@/lib/types";
+import { itemToRow, toItem, type Item, type Member, type Project } from "@/lib/types";
 
 export type FormState = { error?: string; message?: string };
 
@@ -80,7 +81,7 @@ function parseItemForm(fd: FormData, memberIds: Set<number>): { data: Editable }
   };
   const paidBy = memberRef("paidBy");
   const assignedTo = memberRef("assignedTo");
-  if (paidBy === "bad" || assignedTo === "bad") return { error: "That member doesn't exist anymore — reload the page." };
+  if (paidBy === "bad" || assignedTo === "bad") return { error: "That member isn't in this project anymore — reload the page." };
 
   return {
     data: {
@@ -105,21 +106,22 @@ function parseItemForm(fd: FormData, memberIds: Set<number>): { data: Editable }
 // ── Create / update ─────────────────────────────────────────────────────────
 
 export async function saveItem(_prev: FormState, fd: FormData): Promise<FormState> {
-  const me = await requireMember();
-  if (!canEdit(me)) return { error: VIEWER_ERROR };
+  const a = await accessFor(fd.get("projectId"), "edit");
+  if ("error" in a) return a;
+  const { project, me } = a;
 
-  const members = await getMembers();
+  const members = await getMembers(project.id);
   const parsed = parseItemForm(fd, new Set(members.map((m) => m.id)));
   if ("error" in parsed) return parsed;
   const data = parsed.data;
   const id = Number(fd.get("id")) || null;
 
   if (id) {
-    const old = await getItem(id);
+    const old = await getItem(project.id, id);
     if (!old) return { error: "This component was deleted by someone else." };
-    await applyItemChange(me, old, data, members);
+    await applyItemChange(project, me, old, data, members);
     revalidatePath("/", "layout");
-    redirect(`/items/${id}?saved=1`);
+    redirect(`${itemPath(project.id, id)}?saved=1`);
   }
 
   const now = new Date().toISOString();
@@ -131,6 +133,7 @@ export async function saveItem(_prev: FormState, fd: FormData): Promise<FormStat
         .insert(
           itemToRow({
             ...data,
+            projectId: project.id,
             createdBy: me.id,
             orderedAt: data.status !== "to_order" ? now : null,
             receivedAt: RECEIVED_STATUSES.includes(data.status) ? now : null,
@@ -144,10 +147,10 @@ export async function saveItem(_prev: FormState, fd: FormData): Promise<FormStat
     ),
   );
 
-  await logActivity({ actorId: me.id, itemId: created.id, kind: "item.created", message: `added ${created.name}` });
+  await logActivity({ projectId: project.id, actorId: me.id, itemId: created.id, kind: "item.created", message: `added ${created.name}` });
 
   const assignee = members.find((m) => m.id === created.assignedTo);
-  notifyTeam("procurement", me, {
+  notifyTeam(project, "procurement", me, {
     subject: `New component: ${created.name}`,
     heading: `${me.name} added ${created.name}`,
     rows: [
@@ -157,53 +160,56 @@ export async function saveItem(_prev: FormState, fd: FormData): Promise<FormStat
       ["Status", orderStatus(created.status).label],
       ["In charge", assignee?.name ?? "Nobody yet"],
     ],
-    cta: { label: "View component", path: `/items/${created.id}` },
+    cta: { label: "View component", path: itemPath(project.id, created.id) },
   });
-  if (assignee && assignee.id !== me.id) notifyAssignee(assignee, me, created);
+  if (assignee && assignee.id !== me.id) notifyAssignee(project, assignee, me, created);
 
   revalidatePath("/", "layout");
-  redirect(`/items/${created.id}?saved=1`);
+  redirect(`${itemPath(project.id, created.id)}?saved=1`);
 }
 
 /** Inline status / test-result change from the list. */
 export async function quickUpdateItem(
+  projectId: number,
   id: number,
   field: "status" | "testStatus",
   value: string,
 ): Promise<{ error?: string }> {
-  const me = await requireMember();
-  if (!canEdit(me)) return { error: VIEWER_ERROR };
+  const a = await accessFor(projectId, "edit");
+  if ("error" in a) return a;
   if (field === "status" && !isOrderStatus(value)) return { error: "Unknown status." };
   if (field === "testStatus" && !isTestStatus(value)) return { error: "Unknown test result." };
 
-  const old = await getItem(id);
+  const old = await getItem(a.project.id, id);
   if (!old) return { error: "This component was deleted by someone else." };
-  await applyItemChange(me, old, { [field]: value }, await getMembers());
+  await applyItemChange(a.project, a.me, old, { [field]: value }, await getMembers(a.project.id));
   revalidatePath("/", "layout");
   return {};
 }
 
 export async function deleteItem(fd: FormData) {
-  const me = await requireMember();
-  if (!canEdit(me)) throw new Error(VIEWER_ERROR);
+  const a = await accessFor(fd.get("projectId"), "edit");
+  if ("error" in a) throw new Error(a.error);
+  const { project, me } = a;
   const id = Number(fd.get("id"));
-  const item = await getItem(id);
-  if (!item) redirect("/items");
+  const item = await getItem(project.id, id);
+  if (!item) redirect(projectPath(project.id, "/items"));
 
-  const files = must(await db().from("attachments").select("path").eq("item_id", id), "loading attachments") as {
-    path: string;
-  }[];
+  const files = must(
+    await db().from("attachments").select("path").eq("project_id", project.id).eq("item_id", id),
+    "loading attachments",
+  ) as { path: string }[];
   if (files.length) await db().storage.from(ATTACHMENTS_BUCKET).remove(files.map((f) => f.path));
-  must(await db().from("items").delete().eq("id", id), "deleting the component");
+  must(await db().from("items").delete().eq("project_id", project.id).eq("id", id), "deleting the component");
 
-  await logActivity({ actorId: me.id, itemId: id, kind: "item.deleted", message: `deleted ${item.name}` });
+  await logActivity({ projectId: project.id, actorId: me.id, itemId: id, kind: "item.deleted", message: `deleted ${item.name}` });
   revalidatePath("/", "layout");
-  redirect("/items");
+  redirect(projectPath(project.id, "/items"));
 }
 
 // ── Shared change logic ─────────────────────────────────────────────────────
 
-async function applyItemChange(me: Member, old: Item, patch: Partial<Editable>, members: Member[]) {
+async function applyItemChange(project: Project, me: Member, old: Item, patch: Partial<Editable>, members: Member[]) {
   const next: Item = { ...old, ...patch };
   const now = new Date().toISOString();
   const extra: Partial<Item> = { updatedAt: now };
@@ -228,7 +234,10 @@ async function applyItemChange(me: Member, old: Item, patch: Partial<Editable>, 
   const changes = describeChanges(old, next, names);
   if (!changes.length) return;
 
-  must(await db().from("items").update(itemToRow({ ...patch, ...extra })).eq("id", old.id), "saving the component");
+  must(
+    await db().from("items").update(itemToRow({ ...patch, ...extra })).eq("project_id", project.id).eq("id", old.id),
+    "saving the component",
+  );
 
   // Activity log
   const fields = new Set(changes.map((c) => c.field));
@@ -245,12 +254,12 @@ async function applyItemChange(me: Member, old: Item, patch: Partial<Editable>, 
   } else {
     message = `updated ${old.name}: ${changes.map((c) => c.text).join("; ")}`;
   }
-  await logActivity({ actorId: me.id, itemId: old.id, kind, message });
+  await logActivity({ projectId: project.id, actorId: me.id, itemId: old.id, kind, message });
 
   // Emails
   if (fields.has("status")) {
     const label = orderStatus(next.status).label;
-    notifyTeam("procurement", me, {
+    notifyTeam(project, "procurement", me, {
       subject: `${next.name}: ${label}`,
       heading: `${next.name} is now ${label}`,
       body: [`${me.name} updated the order status.`],
@@ -260,12 +269,12 @@ async function applyItemChange(me: Member, old: Item, patch: Partial<Editable>, 
         ["Quantity", String(next.quantity)],
         ["Cost", formatPeso(itemCost(next))],
       ],
-      cta: { label: "View component", path: `/items/${old.id}` },
+      cta: { label: "View component", path: itemPath(project.id, old.id) },
     });
   }
   if (fields.has("testStatus") && (next.testStatus === "passed" || next.testStatus === "failed")) {
     const ok = next.testStatus === "passed";
-    notifyTeam("testing", me, {
+    notifyTeam(project, "testing", me, {
       subject: ok ? `${next.name} passed testing` : `${next.name} FAILED testing`,
       heading: ok ? `${next.name} is working` : `${next.name} is faulty`,
       body: [ok ? `${me.name} tested it and it works.` : `${me.name} tested it and found a problem.`],
@@ -274,17 +283,17 @@ async function applyItemChange(me: Member, old: Item, patch: Partial<Editable>, 
         ["Tested by", me.name],
         ...(next.testNotes ? [["Notes", next.testNotes] as [string, string]] : []),
       ],
-      cta: { label: "View component", path: `/items/${old.id}` },
+      cta: { label: "View component", path: itemPath(project.id, old.id) },
     });
   }
   if (fields.has("assignedTo") && next.assignedTo && next.assignedTo !== me.id) {
     const assignee = members.find((m) => m.id === next.assignedTo);
-    if (assignee) notifyAssignee(assignee, me, next);
+    if (assignee) notifyAssignee(project, assignee, me, next);
   }
 }
 
-function notifyAssignee(assignee: Member, me: Member, item: Item) {
-  notifyMember(assignee, {
+function notifyAssignee(project: Project, assignee: Member, me: Member, item: Item) {
+  notifyPerson(assignee, project, {
     subject: `You're in charge of ${item.name}`,
     heading: `${me.name} put you in charge of ${item.name}`,
     body: [
@@ -297,7 +306,7 @@ function notifyAssignee(assignee: Member, me: Member, item: Item) {
       ["Supplier", item.supplier || "—"],
       ["Notes", item.notes || "—"],
     ],
-    cta: { label: "Open component", path: `/items/${item.id}` },
+    cta: { label: "Open component", path: itemPath(project.id, item.id) },
   });
 }
 

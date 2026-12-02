@@ -6,10 +6,12 @@ import { FormMessage, SubmitButton } from "@/components/form-bits";
 import { IconMail } from "@/components/icons";
 
 export function ContributionForm({
+  projectId,
   members,
   defaultMemberId,
   today,
 }: {
+  projectId: number;
   members: { id: number; name: string }[];
   defaultMemberId: number;
   today: string;
@@ -27,6 +29,7 @@ export function ContributionForm({
 
   return (
     <form ref={form} action={action} className="space-y-4 p-4">
+      <input type="hidden" name="projectId" value={projectId} />
       <div>
         <label className="label" htmlFor="memberId">
           From / to
@@ -78,10 +81,11 @@ export function ContributionForm({
   );
 }
 
-export function ReminderButton({ memberId }: { memberId: number }) {
+export function ReminderButton({ projectId, memberId }: { projectId: number; memberId: number }) {
   const [state, action] = useActionState<MoneyState, FormData>(sendReminder, {});
   return (
     <form action={action} className="flex items-center gap-2">
+      <input type="hidden" name="projectId" value={projectId} />
       <input type="hidden" name="memberId" value={memberId} />
       {state.message ? <span className="text-xs text-ok-fg">Sent</span> : null}
       {state.error ? (

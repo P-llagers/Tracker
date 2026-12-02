@@ -30,12 +30,14 @@ function inGroup(item: Item, group: string) {
 const STATUS_ORDER: Record<string, number> = Object.fromEntries(ORDER_STATUSES.map((s, i) => [s.value, i]));
 
 export function ItemsBrowser({
+  projectId,
   items,
   members,
   attachmentCounts,
   editable,
   initial,
 }: {
+  projectId: number;
   items: Item[];
   members: { id: number; name: string }[];
   attachmentCounts: Record<number, number>;
@@ -163,7 +165,7 @@ export function ItemsBrowser({
       {!visible.length ? (
         <div className="card">
           <Empty>
-            {items.length ? "No components match these filters." : "No components yet — add your first one."}
+            {items.length ? "No components match these filters." : "No components yet — add one, or import a CSV / Excel file."}
             {filtered ? (
               <>
                 {" "}
@@ -184,7 +186,7 @@ export function ItemsBrowser({
             {visible.map((i) => (
               <li key={i.id} className="card p-3">
                 <div className="flex items-start justify-between gap-3">
-                  <Link href={`/items/${i.id}`} className="min-w-0 flex-1">
+                  <Link href={`/p/${projectId}/items/${i.id}`} className="min-w-0 flex-1">
                     <p className="font-semibold leading-snug">{i.name}</p>
                     <p className="truncate text-xs text-muted">
                       {[i.category, i.supplier].filter(Boolean).join(" · ") || "No category"}
@@ -199,8 +201,8 @@ export function ItemsBrowser({
                 </div>
                 {i.notes ? <p className="mt-1.5 line-clamp-2 text-xs text-muted">{i.notes}</p> : null}
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  <StatusControl item={i} editable={editable} />
-                  <TestControl item={i} editable={editable} />
+                  <StatusControl projectId={projectId} item={i} editable={editable} />
+                  <TestControl projectId={projectId} item={i} editable={editable} />
                   {i.assignedTo ? <span className="text-xs text-muted">· {names.get(i.assignedTo)}</span> : null}
                   {attachmentCounts[i.id] ? (
                     <span className="flex items-center gap-0.5 text-xs text-muted">
@@ -232,7 +234,7 @@ export function ItemsBrowser({
                 {visible.map((i) => (
                   <tr key={i.id} className="align-top hover:bg-surface-2">
                     <td className="max-w-80 px-4 py-2.5">
-                      <Link href={`/items/${i.id}`} className="font-semibold hover:text-primary hover:underline">
+                      <Link href={`/p/${projectId}/items/${i.id}`} className="font-semibold hover:text-primary hover:underline">
                         {i.name}
                       </Link>
                       {attachmentCounts[i.id] ? (
@@ -262,10 +264,10 @@ export function ItemsBrowser({
                       {i.shippingFee ? <p className="text-xs font-normal text-muted">incl. {formatPeso(i.shippingFee)} ship</p> : null}
                     </td>
                     <td className="px-3 py-2">
-                      <StatusControl item={i} editable={editable} />
+                      <StatusControl projectId={projectId} item={i} editable={editable} />
                     </td>
                     <td className="px-3 py-2">
-                      <TestControl item={i} editable={editable} />
+                      <TestControl projectId={projectId} item={i} editable={editable} />
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap text-muted">{i.assignedTo ? names.get(i.assignedTo) : "—"}</td>
                   </tr>
@@ -355,26 +357,26 @@ function InlineSelect({
   );
 }
 
-function StatusControl({ item, editable }: { item: Item; editable: boolean }) {
+function StatusControl({ projectId, item, editable }: { projectId: number; item: Item; editable: boolean }) {
   if (!editable) return <StatusBadge status={item.status} />;
   return (
     <InlineSelect
       label={`Order status of ${item.name}`}
       value={orderStatus(item.status).value}
       options={ORDER_STATUSES}
-      onSave={(v) => quickUpdateItem(item.id, "status", v)}
+      onSave={(v) => quickUpdateItem(projectId, item.id, "status", v)}
     />
   );
 }
 
-function TestControl({ item, editable }: { item: Item; editable: boolean }) {
+function TestControl({ projectId, item, editable }: { projectId: number; item: Item; editable: boolean }) {
   if (!editable) return <TestBadge status={item.testStatus} />;
   return (
     <InlineSelect
       label={`Test result of ${item.name}`}
       value={testStatus(item.testStatus).value}
       options={TEST_STATUSES}
-      onSave={(v) => quickUpdateItem(item.id, "testStatus", v)}
+      onSave={(v) => quickUpdateItem(projectId, item.id, "testStatus", v)}
     />
   );
 }

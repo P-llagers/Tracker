@@ -1,4 +1,4 @@
-import { getCurrentMember } from "@/lib/auth";
+import { getAccess } from "@/lib/auth";
 import { missingConfig } from "@/components/config-check";
 import { orderStatus, testStatus } from "@/lib/constants";
 import { itemCost } from "@/lib/finance";
@@ -18,18 +18,19 @@ function csv(rows: (string | number)[][]): string {
 
 const peso = (centavos: number) => (centavos / 100).toFixed(2);
 
-export async function GET(_req: Request, { params }: { params: Promise<{ kind: string }> }) {
+export async function GET(_req: Request, { params }: { params: Promise<{ projectId: string; kind: string }> }) {
   if (missingConfig().length) return new Response("Supabase is not configured yet.", { status: 503 });
-  const me = await getCurrentMember();
-  if (!me) return new Response("Sign in first.", { status: 401 });
-  const { kind } = await params;
-  const members = await getMembers();
+  const { projectId, kind } = await params;
+  const access = await getAccess(projectId);
+  if (!access) return new Response("Not found or no access.", { status: 404 });
+  const { project } = access;
+  const members = await getMembers(project.id);
   const names = memberNameMap(members);
   const date = new Date().toISOString().slice(0, 10);
 
   let body: string;
   if (kind === "items") {
-    const items = await getItems();
+    const items = await getItems(project.id);
     body = csv([
       ["Item", "Category", "Supplier", "Link", "Qty", "Qty needed", "Unit price (PHP)", "Shipping (PHP)", "Total (PHP)", "Order status", "Test result", "Test notes", "Paid by", "In charge", "Notes"],
       ...items.map((i) => [
@@ -51,7 +52,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ kind: s
       ]),
     ]);
   } else if (kind === "contributions") {
-    const rows = await getContributions();
+    const rows = await getContributions(project.id);
     body = csv([
       ["Date", "Member", "Type", "Amount (PHP)", "Note", "Recorded by"],
       ...rows.map((c) => [
@@ -70,7 +71,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ kind: s
   return new Response(body, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${kind}-${date}.csv"`,
+      "Content-Disposition": `attachment; filename="${project.name.replace(/[^w-]+/g, "_")}-${kind}-${date}.csv"`,
       "Cache-Control": "no-store",
     },
   });

@@ -1,5 +1,6 @@
 import { deleteContribution } from "@/actions/money";
-import { canEdit, isAdmin, requireMember } from "@/lib/auth";
+import { canEdit, isAdmin, requireProject } from "@/lib/auth";
+import { projectPath } from "@/lib/paths";
 import { formatDate, formatPeso, todayISO } from "@/lib/format";
 import { getOverview, memberNameMap } from "@/lib/queries";
 import { SubmitButton } from "@/components/form-bits";
@@ -9,9 +10,9 @@ import { ContributionForm, ReminderButton } from "./money-forms";
 
 export const metadata = { title: "Money" };
 
-export default async function MoneyPage() {
-  const me = await requireMember();
-  const { members, contributions, finance } = await getOverview();
+export default async function MoneyPage({ params }: { params: Promise<{ projectId: string }> }) {
+  const { project, me } = await requireProject((await params).projectId);
+  const { members, contributions, finance } = await getOverview(project.id);
   const names = memberNameMap(members);
   const editable = canEdit(me);
 
@@ -21,7 +22,7 @@ export default async function MoneyPage() {
         title="Money"
         subtitle="Equal split of everything bought, minus what each person has put in."
         actions={
-          <a href="/export/contributions" className="btn btn-secondary">
+          <a href={projectPath(project.id, "/export/contributions")} className="btn btn-secondary">
             <IconDownload size={16} /> CSV
           </a>
         }
@@ -50,6 +51,7 @@ export default async function MoneyPage() {
                     <div className="min-w-0 flex-1">
                       <p className="font-semibold">
                         {b.member.name}
+                        {!b.member.active ? <span className="ml-1.5 text-xs font-normal text-muted">(left)</span> : null}
                         {!b.member.splitsCost ? <span className="ml-1.5 text-xs font-normal text-muted">(not in split)</span> : null}
                       </p>
                       <p className="tabular text-xs text-muted">
@@ -65,7 +67,7 @@ export default async function MoneyPage() {
                       ) : (
                         <Badge tone="info">Gets back {formatPeso(b.balance)}</Badge>
                       )}
-                      {editable && b.balance < 0 && b.member.id !== me.id ? <ReminderButton memberId={b.member.id} /> : null}
+                      {editable && b.balance < 0 && b.member.id !== me.id && b.member.active ? <ReminderButton projectId={project.id} memberId={b.member.id} /> : null}
                     </div>
                   </li>
                 ))}
@@ -101,6 +103,7 @@ export default async function MoneyPage() {
                     </span>
                     {isAdmin(me) || c.recordedBy === me.id ? (
                       <form action={deleteContribution}>
+                        <input type="hidden" name="projectId" value={project.id} />
                         <input type="hidden" name="id" value={c.id} />
                         <SubmitButton className="btn btn-ghost btn-sm p-1.5" pendingText="…" confirm="Delete this entry?">
                           <IconTrash size={15} />
@@ -120,6 +123,7 @@ export default async function MoneyPage() {
         {editable ? (
           <Card title="Record money" className="h-fit lg:sticky lg:top-20">
             <ContributionForm
+              projectId={project.id}
               members={members.filter((m) => m.active).map((m) => ({ id: m.id, name: m.name }))}
               defaultMemberId={me.id}
               today={todayISO()}

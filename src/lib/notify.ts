@@ -1,73 +1,75 @@
 import "server-only";
 import { after } from "next/server";
 import { db } from "./supabase/server";
-import { toMember, type Member } from "./types";
 import { renderEmail, sendEmail, type EmailContent } from "./email";
-import { brandName, getSettings } from "./settings";
+import { toMember, type Member, type Project } from "./types";
 
 export type Topic = "procurement" | "testing" | "finance" | "team";
 
-export const TOPICS: { value: Topic; field: keyof Member; label: string; hint: string }[] = [
-  {
-    value: "procurement",
-    field: "notifyProcurement",
-    label: "Components & orders",
-    hint: "New components and order status changes (ordered, delivered…)",
-  },
-  { value: "testing", field: "notifyTesting", label: "Testing", hint: "When a part is marked working or faulty" },
-  {
-    value: "finance",
-    field: "notifyFinance",
-    label: "Money",
-    hint: "Contributions and refunds recorded for the team",
-  },
-  { value: "team", field: "notifyTeam", label: "Team", hint: "Members joining or leaving" },
-];
+const FIELD: Record<Topic, keyof Member> = {
+  procurement: "notifyProcurement",
+  testing: "notifyTesting",
+  finance: "notifyFinance",
+  team: "notifyTeam",
+};
 
 type Message = Omit<EmailContent, "brand" | "greeting"> & { subject: string };
+type Person = { name: string; email: string };
+
+export const APP_NAME = "Thesis Tracker";
+
+function brand(project: Project | null) {
+  return project ? `${project.name} · ${APP_NAME}` : APP_NAME;
+}
+
+function subjectFor(project: Project | null, subject: string) {
+  return project ? `[${project.name}] ${subject}` : subject;
+}
 
 /**
- * Emails every active member subscribed to `topic`, except the person who made the change
- * (unless they opted in to their own notifications). Runs after the response is sent so
- * the UI never waits on the mail server.
+ * Emails every active member of the project who follows `topic`, except the person who
+ * made the change (unless they opted in to their own notifications). Runs after the
+ * response is sent, so the page never waits on the mail server.
  */
-export function notifyTeam(topic: Topic, actor: Member | null, msg: Message, opts: { skipIds?: number[] } = {}) {
-  const field = TOPICS.find((t) => t.value === topic)!.field;
+export function notifyTeam(project: Project, topic: Topic, actor: { id: number } | null, msg: Message, opts: { skipIds?: number[] } = {}) {
   after(async () => {
-    const settings = await getSettings();
-    const { data, error } = await db().from("members").select("*").eq("active", true);
+    const { data, error } = await db()
+      .from("project_members")
+      .select("*, profiles(*)")
+      .eq("project_id", project.id)
+      .eq("active", true);
     if (error) return console.error("Could not load members for notification:", error.message);
-    const all = (data ?? []).map(toMember);
-    const recipients = all.filter(
-      (m) =>
-        m[field] === true &&
-        !(opts.skipIds ?? []).includes(m.id) &&
-        (actor == null || m.id !== actor.id || m.notifyOwn),
-    );
-    await Promise.all(recipients.map((m) => deliver(m, msg, brandName(settings), settings.shortName)));
+    const recipients = (data ?? [])
+      .map(toMember)
+      .filter(
+        (m) =>
+          m[FIELD[topic]] === true &&
+          !(opts.skipIds ?? []).includes(m.id) &&
+          (actor == null || m.id !== actor.id || m.notifyOwn),
+      );
+    await Promise.all(recipients.map((m) => deliver(m, project, msg)));
   });
 }
 
-/** Emails one specific member regardless of their topic preferences (assignments, reminders, invites). */
-export function notifyMember(member: Pick<Member, "name" | "email">, msg: Message) {
+/** Emails one person regardless of topic preferences (assignments, reminders, invites). Non-blocking. */
+export function notifyPerson(person: Person, project: Project | null, msg: Message) {
   after(async () => {
-    const settings = await getSettings();
-    await deliver(member, msg, brandName(settings), settings.shortName);
+    await deliver(person, project, msg);
   });
 }
 
-/** Same as notifyMember but waits for the result, so the caller can report failures. */
-export async function notifyMemberNow(member: Pick<Member, "name" | "email">, msg: Message) {
-  const settings = await getSettings();
-  return deliver(member, msg, brandName(settings), settings.shortName);
+/** Same as notifyPerson but waits, so the caller can report a failure. */
+export function notifyPersonNow(person: Person, project: Project | null, msg: Message) {
+  return deliver(person, project, msg);
 }
 
-async function deliver(member: Pick<Member, "name" | "email">, msg: Message, brand: string, shortName: string) {
+function deliver(person: Person, project: Project | null, msg: Message) {
   const { subject, ...content } = msg;
-  const { html, text } = renderEmail({ ...content, brand, greeting: `Hi ${firstName(member.name)},` });
-  return sendEmail({ to: member.email, subject: `[${shortName}] ${subject}`, html, text });
+  const greetingName = firstName(person.name) || person.email.split("@")[0];
+  const { html, text } = renderEmail({ ...content, brand: brand(project), greeting: `Hi ${greetingName},` });
+  return sendEmail({ to: person.email, subject: subjectFor(project, subject), html, text });
 }
 
 export function firstName(name: string): string {
-  return name.trim().split(/\s+/)[0] || name;
+  return name.trim().split(/\s+/)[0] || "";
 }

@@ -4,13 +4,14 @@ import { useActionState } from "react";
 import { loginAction, type LoginState } from "@/actions/auth";
 import { FormMessage, SubmitButton } from "@/components/form-bits";
 
-export function LoginForm({ initialEmail }: { initialEmail: string }) {
+export function LoginForm({ initialEmail, next }: { initialEmail: string; next: string }) {
   const [state, action] = useActionState<LoginState, FormData>(loginAction, { step: "email", email: initialEmail });
 
   if (state.step === "code") {
     return (
       <form action={action} className="space-y-4">
         <input type="hidden" name="email" value={state.email} />
+        <input type="hidden" name="next" value={next} />
         <FormMessage state={state} />
         <div>
           <label htmlFor="code" className="label">
@@ -46,6 +47,7 @@ export function LoginForm({ initialEmail }: { initialEmail: string }) {
 
   return (
     <form action={action} className="space-y-4">
+      <input type="hidden" name="next" value={next} />
       <FormMessage state={state.error ? state : undefined} />
       <div>
         <label htmlFor="email" className="label">

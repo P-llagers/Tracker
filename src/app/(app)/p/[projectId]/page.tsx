@@ -1,23 +1,37 @@
 import Link from "next/link";
-import { requireMember } from "@/lib/auth";
+import { canEdit, isAdmin, requireProject } from "@/lib/auth";
 import { PENDING_STATUSES, RECEIVED_STATUSES } from "@/lib/constants";
 import { isPurchased, itemCost } from "@/lib/finance";
 import { formatPeso, plural, TIME_ZONE } from "@/lib/format";
-import { getActivity, getOverview, memberNameMap } from "@/lib/queries";
-import { getSettings } from "@/lib/settings";
 import { firstName } from "@/lib/notify";
+import { projectPath } from "@/lib/paths";
+import { getActivity, getOverview, getProjectInvites, memberNameMap } from "@/lib/queries";
 import { ActivityFeed } from "@/components/activity-feed";
-import { IconAlert, IconChevronRight, IconPlus } from "@/components/icons";
-import { Card, Empty, Stat } from "@/components/ui";
+import { IconAlert, IconBox, IconCheck, IconChevronRight, IconPlus, IconUpload, IconUsers } from "@/components/icons";
+import { Card, Empty, Notice, Stat } from "@/components/ui";
 
-export default async function Dashboard() {
-  const me = await requireMember();
-  const [{ items, members, finance }, settings, activity] = await Promise.all([
-    getOverview(),
-    getSettings(),
-    getActivity({ limit: 8 }),
+export async function generateMetadata({ params }: { params: Promise<{ projectId: string }> }) {
+  const { project } = await requireProject((await params).projectId);
+  return { title: project.name };
+}
+
+export default async function ProjectOverview({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ projectId: string }>;
+  searchParams: Promise<{ new?: string; joined?: string }>;
+}) {
+  const { project, me } = await requireProject((await params).projectId);
+  const base = projectPath(project.id);
+  const [{ items, members, finance }, activity, invites, sp] = await Promise.all([
+    getOverview(project.id),
+    getActivity(project.id, { limit: 8 }),
+    getProjectInvites(project.id),
+    searchParams,
   ]);
   const names = memberNameMap(members);
+  const activeMembers = members.filter((m) => m.active);
 
   const received = items.filter((i) => RECEIVED_STATUSES.includes(i.status));
   const toOrder = items.filter((i) => i.status === "to_order");
@@ -32,7 +46,7 @@ export default async function Dashboard() {
     (i) => i.assignedTo === me.id && (!RECEIVED_STATUSES.includes(i.status) || i.testStatus === "untested"),
   );
   const myBalance = finance.balances.find((b) => b.member.id === me.id);
-  const owing = finance.balances.filter((b) => b.balance < 0 && b.member.id !== me.id);
+  const owing = finance.balances.filter((b) => b.balance < 0 && b.member.id !== me.id && b.member.active);
 
   const byCategory = new Map<string, number>();
   for (const i of items) {
@@ -48,45 +62,85 @@ export default async function Dashboard() {
 
   type Todo = { href: string; text: string; tone: "bad" | "warn" | "info" };
   const todos: Todo[] = [];
-  if (faulty.length) todos.push({ href: "/items?test=failed", tone: "bad", text: `${plural(faulty.length, "part")} marked faulty` });
-  if (toOrder.length) todos.push({ href: "/items?status=to_order", tone: "warn", text: `${plural(toOrder.length, "component")} still to order` });
-  if (unpriced.length) todos.push({ href: "/items?status=to_order", tone: "info", text: `${plural(unpriced.length, "item")} to order without a price estimate` });
-  if (untested.length) todos.push({ href: "/items?status=received&test=untested", tone: "info", text: `${plural(untested.length, "received part")} not tested yet` });
-  if (short.length) todos.push({ href: "/items?view=short", tone: "warn", text: `${plural(short.length, "component")} short of the quantity needed` });
-  if (onTheWay.length) todos.push({ href: "/items?status=pending", tone: "info", text: `${plural(onTheWay.length, "order")} on the way` });
-  for (const b of owing) todos.push({ href: "/money", tone: "warn", text: `${b.member.name} owes ${formatPeso(-b.balance)}` });
+  if (faulty.length) todos.push({ href: `${base}/items?test=failed`, tone: "bad", text: `${plural(faulty.length, "part")} marked faulty` });
+  if (toOrder.length) todos.push({ href: `${base}/items?status=to_order`, tone: "warn", text: `${plural(toOrder.length, "component")} still to order` });
+  if (unpriced.length) todos.push({ href: `${base}/items?status=to_order`, tone: "info", text: `${plural(unpriced.length, "item")} to order without a price estimate` });
+  if (untested.length) todos.push({ href: `${base}/items?status=received&test=untested`, tone: "info", text: `${plural(untested.length, "received part")} not tested yet` });
+  if (short.length) todos.push({ href: `${base}/items?view=short`, tone: "warn", text: `${plural(short.length, "component")} short of the quantity needed` });
+  if (onTheWay.length) todos.push({ href: `${base}/items?status=pending`, tone: "info", text: `${plural(onTheWay.length, "order")} on the way` });
+  for (const b of owing) todos.push({ href: `${base}/money`, tone: "warn", text: `${b.member.name} owes ${formatPeso(-b.balance)}` });
 
-  const budgetUsed = settings.budget ? Math.min(100, (finance.spent / settings.budget) * 100) : 0;
-  const budgetPlanned = settings.budget ? Math.min(100 - budgetUsed, (finance.planned / settings.budget) * 100) : 0;
+  const budgetUsed = project.budget ? Math.min(100, (finance.spent / project.budget) * 100) : 0;
+  const budgetPlanned = project.budget ? Math.min(100 - budgetUsed, (finance.planned / project.budget) * 100) : 0;
+
+  const editable = canEdit(me);
+  const showGettingStarted = editable && (items.length === 0 || (activeMembers.length === 1 && invites.length === 0));
+  const steps = [
+    { done: items.length > 0, href: `${base}/items/import`, icon: IconUpload, title: "Import from a spreadsheet", text: "Upload a CSV or Excel file of your components (optional)." },
+    { done: items.length > 0, href: `${base}/items/new`, icon: IconBox, title: "Or add components one by one", text: "Name, quantity, price, supplier, status." },
+    {
+      done: activeMembers.length > 1 || invites.length > 0,
+      href: `${base}/team`,
+      icon: IconUsers,
+      title: "Invite your groupmates",
+      text: isAdmin(me) ? "They accept by email and join the cost split." : "Ask a project admin to invite them.",
+    },
+  ];
 
   return (
     <div className="space-y-5">
+      {sp.new ? <Notice tone="ok">Project created — you&apos;re the admin. Here&apos;s how to get going.</Notice> : null}
+      {sp.joined ? <Notice tone="ok">Welcome to {project.name}! You&apos;re now a member.</Notice> : null}
+
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-sm text-muted">{settings.projectTitle}</p>
+        <div className="min-w-0">
+          <p className="truncate text-sm text-muted">{project.title || project.teamName || project.name}</p>
           <h1 className="text-2xl font-bold tracking-tight">
             {greeting}, {firstName(me.name)}
           </h1>
         </div>
-        {me.role !== "viewer" ? (
-          <Link href="/items/new" className="btn btn-primary">
+        {editable ? (
+          <Link href={`${base}/items/new`} className="btn btn-primary">
             <IconPlus size={16} /> Add component
           </Link>
         ) : null}
       </div>
+
+      {showGettingStarted ? (
+        <Card title="Get started">
+          <ul className="divide-y divide-border">
+            {steps.map((s) => (
+              <li key={s.title}>
+                <Link href={s.href} className="flex items-center gap-3 px-4 py-3 hover:bg-surface-2">
+                  <span
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${s.done ? "bg-ok-bg text-ok-fg" : "bg-info-bg text-info-fg"}`}
+                  >
+                    {s.done ? <IconCheck size={18} /> : <s.icon size={18} />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className={`block text-sm font-semibold ${s.done ? "text-muted line-through" : ""}`}>{s.title}</span>
+                    <span className="block text-xs text-muted">{s.text}</span>
+                  </span>
+                  <IconChevronRight size={16} className="text-muted" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
           label="Total spent"
           value={formatPeso(finance.spent)}
           sub={finance.planned ? `+ ${formatPeso(finance.planned)} est. still to buy` : "Nothing left to price"}
-          href="/money"
+          href={`${base}/money`}
         />
         <Stat
           label="Per member"
           value={formatPeso(Math.round(finance.perMember))}
-          sub={finance.sharerCount ? `Equal split, ${finance.sharerCount} ways` : "No one shares costs yet"}
-          href="/money"
+          sub={finance.sharerCount ? `Equal split, ${finance.sharerCount} ${finance.sharerCount === 1 ? "person" : "ways"}` : "No one shares costs yet"}
+          href={`${base}/money`}
         />
         <Stat
           label="Received"
@@ -97,7 +151,7 @@ export default async function Dashboard() {
             </>
           }
           sub={`${toOrder.length} to order · ${onTheWay.length} on the way`}
-          href="/items?status=received"
+          href={`${base}/items?status=received`}
         />
         <Stat
           label="Tested"
@@ -108,29 +162,25 @@ export default async function Dashboard() {
             </>
           }
           sub={faulty.length ? `${faulty.length} faulty` : `${untested.length} waiting to be tested`}
-          href="/items?status=received&test=untested"
+          href={`${base}/items?status=received&test=untested`}
         />
       </div>
 
-      {settings.budget ? (
+      {project.budget ? (
         <Card className="p-4">
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 text-sm">
             <span className="font-bold">Budget</span>
             <span className="tabular text-muted">
-              {formatPeso(finance.spent)} spent + {formatPeso(finance.planned)} planned of {formatPeso(settings.budget)}
+              {formatPeso(finance.spent)} spent + {formatPeso(finance.planned)} planned of {formatPeso(project.budget)}
             </span>
           </div>
-          <div
-            className="flex h-3 overflow-hidden rounded-full bg-neutral-bg"
-            role="img"
-            aria-label={`${Math.round(budgetUsed)}% of budget spent`}
-          >
+          <div className="flex h-3 overflow-hidden rounded-full bg-neutral-bg" role="img" aria-label={`${Math.round(budgetUsed)}% of budget spent`}>
             <div className="bg-primary" style={{ width: `${budgetUsed}%` }} />
             <div className="bg-primary/35" style={{ width: `${budgetPlanned}%` }} />
           </div>
-          {finance.spent + finance.planned > settings.budget ? (
+          {finance.spent + finance.planned > project.budget ? (
             <p className="mt-2 text-xs font-semibold text-bad-fg">
-              Over budget by {formatPeso(finance.spent + finance.planned - settings.budget)} if everything planned is bought.
+              Over budget by {formatPeso(finance.spent + finance.planned - project.budget)} if everything planned is bought.
             </p>
           ) : null}
         </Card>
@@ -158,7 +208,7 @@ export default async function Dashboard() {
                 ))}
               </ul>
             ) : (
-              <Empty>All caught up — nothing to order, test or collect.</Empty>
+              <Empty>{items.length ? "All caught up — nothing to order, test or collect." : "Add components to see what needs attention."}</Empty>
             )}
           </Card>
 
@@ -167,7 +217,7 @@ export default async function Dashboard() {
               <ul className="divide-y divide-border">
                 {mine.map((i) => (
                   <li key={i.id}>
-                    <Link href={`/items/${i.id}`} className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-surface-2">
+                    <Link href={`${base}/items/${i.id}`} className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-surface-2">
                       <span className="font-semibold">{i.name}</span>
                       <span className="text-xs text-muted">{i.status === "to_order" ? "Needs ordering" : "Needs testing"}</span>
                     </Link>
@@ -199,8 +249,8 @@ export default async function Dashboard() {
         </div>
 
         <div className="space-y-5">
-          {myBalance ? (
-            <Link href="/money" className="card block p-4 hover:border-primary/40">
+          {myBalance && myBalance.share + myBalance.contributed > 0 ? (
+            <Link href={`${base}/money`} className="card block p-4 hover:border-primary/40">
               <div className="text-xs font-semibold tracking-wide text-muted uppercase">Your balance</div>
               {myBalance.balance === 0 ? (
                 <p className="mt-1 text-lg font-bold text-ok-fg">You&apos;re all settled</p>
@@ -218,12 +268,12 @@ export default async function Dashboard() {
           <Card
             title="Recent activity"
             action={
-              <Link href="/activity" className="text-xs font-semibold text-primary">
+              <Link href={`${base}/activity`} className="text-xs font-semibold text-primary">
                 View all
               </Link>
             }
           >
-            <ActivityFeed entries={activity} names={names} />
+            <ActivityFeed entries={activity} names={names} projectId={project.id} />
           </Card>
         </div>
       </div>

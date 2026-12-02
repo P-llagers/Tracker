@@ -1,7 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { ensureAuthUser, findMemberByEmail, isValidEmail, normalizeEmail } from "@/lib/auth";
+import { ensureAuthUser, isValidEmail, normalizeEmail, safeNext, upsertProfile } from "@/lib/auth";
 import { createAuthClient } from "@/lib/supabase/server";
 
 export type LoginState = {
@@ -11,13 +11,13 @@ export type LoginState = {
   message?: string;
 };
 
-/** One action drives the whole sign-in form: request a code → verify it. */
+/** One action drives the whole sign-in form: request a code → verify it. Anyone can sign in. */
 export async function loginAction(_prev: LoginState, fd: FormData): Promise<LoginState> {
   const intent = fd.get("intent");
   const email = normalizeEmail(fd.get("email"));
+  const next = safeNext(fd.get("next"));
 
   if (intent === "reset") return { step: "email", email };
-
   if (!isValidEmail(email)) return { step: "email", email, error: "Enter a valid email address." };
 
   if (intent === "verify") {
@@ -35,19 +35,11 @@ export async function loginAction(_prev: LoginState, fd: FormData): Promise<Logi
           : error.message,
       };
     }
-    redirect("/");
+    const profile = await upsertProfile(email);
+    redirect(profile.name ? next : `/welcome?next=${encodeURIComponent(next)}`);
   }
 
-  // intent === "request" (or "resend")
-  const member = await findMemberByEmail(email);
-  if (!member || !member.active) {
-    return {
-      step: "email",
-      email,
-      error: "That email isn't on the team. Ask an admin to add you on the Team page.",
-    };
-  }
-
+  // intent === "request"
   try {
     await ensureAuthUser(email);
   } catch (err) {
@@ -57,8 +49,7 @@ export async function loginAction(_prev: LoginState, fd: FormData): Promise<Logi
   const supabase = await createAuthClient();
   const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: false } });
   if (error) {
-    const rateLimited = /security purposes|rate limit|after \d+ seconds/i.test(error.message);
-    if (rateLimited) {
+    if (/security purposes|rate limit|after \d+ seconds/i.test(error.message)) {
       return {
         step: "code",
         email,
@@ -67,7 +58,6 @@ export async function loginAction(_prev: LoginState, fd: FormData): Promise<Logi
     }
     return { step: "email", email, error: `Couldn't send the code: ${error.message}` };
   }
-
   return { step: "code", email, message: `We emailed a sign-in code to ${email}.` };
 }
 

@@ -6,11 +6,13 @@ import { Avatar, Empty } from "./ui";
 export function ActivityFeed({
   entries,
   names,
+  projectId,
   linkItems = true,
   empty = "Nothing has happened yet.",
 }: {
   entries: Activity[];
   names: Map<number, string>;
+  projectId: number;
   linkItems?: boolean;
   empty?: string;
 }) {
@@ -37,7 +39,7 @@ export function ActivityFeed({
         return (
           <li key={a.id}>
             {linkable ? (
-              <Link href={`/items/${a.itemId}`} className="flex gap-3 px-4 py-3 hover:bg-surface-2">
+              <Link href={`/p/${projectId}/items/${a.itemId}`} className="flex gap-3 px-4 py-3 hover:bg-surface-2">
                 {content}
               </Link>
             ) : (

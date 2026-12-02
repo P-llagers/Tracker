@@ -1,95 +1,88 @@
 "use client";
 
 import { useActionState } from "react";
-import { sendTestEmail, updateProfile, updateTeamSettings, type SettingsState } from "@/actions/settings";
+import { updateMyNotifications, type AccountState } from "@/actions/account";
+import { deleteProject, leaveProject, updateProject, type ProjectState } from "@/actions/projects";
 import type { Member } from "@/lib/types";
 import { FormMessage, SubmitButton, Toggle } from "@/components/form-bits";
-import { IconMail } from "@/components/icons";
+import { ProjectFields } from "@/app/(app)/projects/new/new-project-form";
 
 const TOPICS = [
   { name: "notifyProcurement", field: "notifyProcurement", label: "Components & orders", hint: "New components, and when something is ordered, shipped or delivered" },
   { name: "notifyTesting", field: "notifyTesting", label: "Testing", hint: "When a part is marked working or faulty" },
   { name: "notifyFinance", field: "notifyFinance", label: "Money", hint: "Contributions and refunds recorded" },
-  { name: "notifyTeam", field: "notifyTeam", label: "Team", hint: "Members added, deactivated or changing the split" },
+  { name: "notifyTeam", field: "notifyTeam", label: "Team", hint: "People joining, leaving or changing the cost split" },
 ] as const;
 
-export function ProfileForm({ me }: { me: Member }) {
-  const [state, action] = useActionState<SettingsState, FormData>(updateProfile, {});
+export function MyNotificationsForm({ projectId, me }: { projectId: number; me: Member }) {
+  const [state, action] = useActionState<AccountState, FormData>(updateMyNotifications, {});
   return (
-    <form action={action} className="space-y-4 p-4">
-      <div>
-        <label className="label" htmlFor="name">
-          Display name
-        </label>
-        <input id="name" name="name" className="input sm:max-w-xs" defaultValue={me.name} required />
+    <form action={action} className="space-y-3 p-4">
+      <input type="hidden" name="projectId" value={projectId} />
+      <div className="divide-y divide-border">
+        {TOPICS.map((t) => (
+          <Toggle key={t.name} name={t.name} label={t.label} hint={t.hint} defaultChecked={me[t.field]} />
+        ))}
+        <Toggle name="notifyOwn" label="My own changes too" hint="Off = no emails about things you did yourself" defaultChecked={me.notifyOwn} />
       </div>
-      <div>
-        <p className="label">Email me about…</p>
-        <div className="divide-y divide-border">
-          {TOPICS.map((t) => (
-            <Toggle key={t.name} name={t.name} label={t.label} hint={t.hint} defaultChecked={me[t.field]} />
-          ))}
-          <Toggle name="notifyOwn" label="My own changes too" hint="Off = you won't get emails about things you did yourself" defaultChecked={me.notifyOwn} />
-        </div>
-        <p className="mt-2 text-xs text-muted">
-          Assignments (“you&apos;re in charge of…”), payment reminders and sign-in codes are always sent.
-        </p>
-      </div>
+      <p className="text-xs text-muted">Invitations, assignments (“you&apos;re in charge of…”) and payment reminders are always sent.</p>
       <FormMessage state={state} />
       <SubmitButton>Save</SubmitButton>
     </form>
   );
 }
 
-export function TeamSettingsForm({
+export function ProjectSettingsForm({
+  projectId,
   defaults,
 }: {
-  defaults: { shortName: string; projectTitle: string; teamName: string; budget: string };
+  projectId: number;
+  defaults: { name: string; title: string; teamName: string; budget: string };
 }) {
-  const [state, action] = useActionState<SettingsState, FormData>(updateTeamSettings, {});
+  const [state, action] = useActionState<ProjectState, FormData>(updateProject, {});
   return (
     <form action={action} className="space-y-4 p-4">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div>
-          <label className="label" htmlFor="shortName">
-            Short name
-          </label>
-          <input id="shortName" name="shortName" className="input" defaultValue={defaults.shortName} required />
-        </div>
-        <div className="sm:col-span-2">
-          <label className="label" htmlFor="teamName">
-            Team name
-          </label>
-          <input id="teamName" name="teamName" className="input" defaultValue={defaults.teamName} />
-        </div>
-      </div>
-      <div>
-        <label className="label" htmlFor="projectTitle">
-          Project title
-        </label>
-        <input id="projectTitle" name="projectTitle" className="input" defaultValue={defaults.projectTitle} />
-      </div>
-      <div>
-        <label className="label" htmlFor="budget">
-          Budget cap (₱)
-        </label>
-        <input id="budget" name="budget" inputMode="decimal" className="input sm:max-w-xs" defaultValue={defaults.budget} placeholder="Leave blank for no budget" />
-        <p className="mt-1 text-xs text-muted">Shows a budget bar on the home page and warns when planned buys go over.</p>
-      </div>
+      <input type="hidden" name="projectId" value={projectId} />
+      <ProjectFields defaults={defaults} />
       <FormMessage state={state} />
-      <SubmitButton>Save team settings</SubmitButton>
+      <SubmitButton>Save project details</SubmitButton>
     </form>
   );
 }
 
-export function TestEmailButton() {
-  const [state, action] = useActionState<SettingsState, FormData>(sendTestEmail, {});
+export function LeaveProjectForm({ projectId }: { projectId: number }) {
+  const [state, action] = useActionState<ProjectState, FormData>(leaveProject, {});
   return (
     <form action={action} className="space-y-2">
-      <SubmitButton className="btn btn-secondary" pendingText="Sending…">
-        <IconMail size={16} /> Send me a test email
-      </SubmitButton>
+      <input type="hidden" name="projectId" value={projectId} />
+      <p className="text-sm">
+        <b>Leave project.</b> <span className="text-muted">You lose access; your payments and history stay in the records.</span>
+      </p>
       <FormMessage state={state} />
+      <SubmitButton className="btn btn-secondary btn-sm" pendingText="Leaving…" confirm="Leave this project?">
+        Leave project
+      </SubmitButton>
+    </form>
+  );
+}
+
+export function DeleteProjectForm({ projectId, projectName }: { projectId: number; projectName: string }) {
+  const [state, action] = useActionState<ProjectState, FormData>(deleteProject, {});
+  return (
+    <form action={action} className="space-y-2 rounded-lg border border-bad-fg/30 p-3">
+      <input type="hidden" name="projectId" value={projectId} />
+      <p className="text-sm">
+        <b className="text-bad-fg">Delete project.</b>{" "}
+        <span className="text-muted">Permanently deletes all components, photos, money records and history for everyone. Can&apos;t be undone.</span>
+      </p>
+      <label className="label" htmlFor="confirm-delete">
+        Type <b>{projectName}</b> to confirm
+      </label>
+      <input id="confirm-delete" name="confirm" className="input sm:max-w-xs" autoComplete="off" />
+      <FormMessage state={state} />
+      <SubmitButton className="btn btn-danger btn-sm" pendingText="Deleting…">
+        Delete forever
+      </SubmitButton>
     </form>
   );
 }

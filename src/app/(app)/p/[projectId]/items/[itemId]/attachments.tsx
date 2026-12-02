@@ -35,11 +35,13 @@ function prettySize(bytes: number) {
 }
 
 export function Attachments({
+  projectId,
   itemId,
   files,
   editable,
   names,
 }: {
+  projectId: number;
   itemId: number;
   files: FileWithUrl[];
   editable: boolean;
@@ -58,13 +60,13 @@ export function Attachments({
         setBusy(`Uploading ${original.name}…`);
         const file = await shrinkImage(original);
         const contentType = file.type || "application/octet-stream";
-        const prep = await prepareUpload(itemId, file.name, contentType, file.size);
+        const prep = await prepareUpload(projectId, itemId, file.name, contentType, file.size);
         if ("error" in prep) throw new Error(prep.error);
         const { error: upErr } = await browserClient()
           .storage.from(ATTACHMENTS_BUCKET)
           .uploadToSignedUrl(prep.path, prep.token, file, { contentType });
         if (upErr) throw new Error(upErr.message);
-        const done = await finishUpload(itemId, prep.path, file.name, contentType, file.size);
+        const done = await finishUpload(projectId, itemId, prep.path, file.name, contentType, file.size);
         if (done.error) throw new Error(done.error);
       }
       router.refresh();
@@ -122,6 +124,7 @@ export function Attachments({
                 </div>
                 {editable ? (
                   <form action={deleteAttachment} className="absolute top-1 right-1">
+                    <input type="hidden" name="projectId" value={projectId} />
                     <input type="hidden" name="id" value={f.id} />
                     <SubmitButton
                       className="btn btn-sm bg-surface/90 p-1.5 text-bad-fg shadow"
